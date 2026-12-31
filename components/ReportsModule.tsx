@@ -7,9 +7,15 @@ import { InvestigationState } from '@/types/forensifuse';
 
 interface ReportsModuleProps {
   state: InvestigationState;
+  includeMismatchesInPdf?: boolean;
+  includeTraceInPdf?: boolean;
 }
 
-export function ReportsModule({ state }: ReportsModuleProps) {
+export function ReportsModule({
+  state,
+  includeMismatchesInPdf = true,
+  includeTraceInPdf = true,
+}: ReportsModuleProps) {
   const activeAssoc = state.association_results?.[state.active_rule];
 
   const downloadPdf = () => {
@@ -44,7 +50,53 @@ export function ReportsModule({ state }: ReportsModuleProps) {
       y += 6;
     }
     doc.text(`Mismatch Flags: ${state.mismatch_flags.length}`, 14, y);
-    y += 10;
+    y += 8;
+
+    const ensureSpace = (needed = 10) => {
+      if (y + needed > 280) {
+        doc.addPage();
+        y = 16;
+      }
+    };
+
+    if (includeMismatchesInPdf && state.mismatch_flags.length > 0) {
+      ensureSpace(14);
+      doc.setFontSize(11);
+      doc.text('Candidate Mismatch Flags', 14, y);
+      y += 6;
+      doc.setFontSize(8);
+      for (const f of state.mismatch_flags.slice(0, 30)) {
+        ensureSpace(8);
+        doc.text(
+          `[${f.type.toUpperCase()} | sev=${f.severity.toFixed(1)} | ${f.status}] ${f.record_id_a} <-> ${f.record_id_b}: ${f.reason}`,
+          14,
+          y,
+          { maxWidth: 182 }
+        );
+        y += 6;
+      }
+      y += 4;
+    }
+
+    if (includeTraceInPdf && state.fusion_result && state.fusion_result.trace.length > 0) {
+      ensureSpace(14);
+      doc.setFontSize(11);
+      doc.text('Evidence Fusion Trace', 14, y);
+      y += 6;
+      doc.setFontSize(8);
+      for (const t of state.fusion_result.trace.slice(0, 40)) {
+        ensureSpace(6);
+        doc.text(
+          `${t.record_id} | ${t.facet} | ${t.source_channel} | rank=${t.rank} | w=${t.weight.toFixed(3)} | str=${t.raw_strength.toFixed(3)} | contrib=${t.weighted_contribution >= 0 ? '+' : ''}${t.weighted_contribution.toFixed(4)}`,
+          14,
+          y
+        );
+        y += 5;
+      }
+      y += 4;
+    }
+
+    ensureSpace(12);
     doc.setFontSize(9);
     doc.text(
       'Disclaimer: Raw scores and synthetic calibration metrics are not probability of guilt or real-world forensic certainty.',

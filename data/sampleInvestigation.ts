@@ -190,20 +190,3 @@ export const SAMPLE_RECORDS: EvidenceRecord[] = [
     event_kind: 'process_create',
   },
 ];
-
-export const PAPER_REFERENCE_OTRF_TABLE_I = [
-  { rule: 'Image path', components: 2482, mixed: 13, recordsInMixed: 2823 },
-  { rule: 'Content hash', components: 6246, mixed: 146, recordsInMixed: 650 },
-  { rule: 'Path + hash union', components: 2460, mixed: 13, recordsInMixed: 3436 },
-  { rule: 'Process GUID (control)', components: 185, mixed: 0, recordsInMixed: 0 },
-];
-
-export const PAPER_REFERENCE_IID_TABLE_II = [
-  { method: 'Fixed prior 0.5', brier: '0.2500 ± 0.0000', ece: '0.0048 ± 0.0030', logLoss: '0.6931 ± 0.0000', auc: '0.5000 ± 0.0000' },
-  { method: 'Naive', brier: '0.0969 ± 0.0039', ece: '0.0323 ± 0.0038', logLoss: '0.3171 ± 0.0119', auc: '0.9398 ± 0.0047' },
-  { method: 'Geometric (0.5; no penalty)', brier: '0.0662 ± 0.0032', ece: '0.0205 ± 0.0026', logLoss: '0.2186 ± 0.0102', auc: '0.9708 ± 0.0029' },
-  { method: 'Maximum/group', brier: '0.0642 ± 0.0031', ece: '0.0189 ± 0.0036', logLoss: '0.2121 ± 0.0098', auc: '0.9723 ± 0.0028' },
-  { method: 'ESS-style discount', brier: '0.0661 ± 0.0032', ece: '0.0207 ± 0.0030', logLoss: '0.2182 ± 0.0101', auc: '0.9711 ± 0.0029' },
-  { method: 'Grouped Dempster', brier: '0.0657 ± 0.0031', ece: '0.0224 ± 0.0046', logLoss: '0.2161 ± 0.0098', auc: '0.9718 ± 0.0027' },
-  { method: 'LR groups + calibration', brier: '0.0631 ± 0.0031', ece: '0.0206 ± 0.0031', logLoss: '0.2087 ± 0.0097', auc: '0.9736 ± 0.0027' },
-];

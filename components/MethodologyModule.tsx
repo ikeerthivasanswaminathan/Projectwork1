@@ -8,8 +8,7 @@ export function MethodologyModule() {
       <div>
         <h1 className="text-xl font-semibold text-slate-100">Research Methodology</h1>
         <p className="text-sm text-slate-400">
-          Mathematical formulation, association diagnostics, and scope boundaries from the
-          ForensiFuse IEEE paper.
+          Mathematical formulation, association diagnostics, and calibration methodology.
         </p>
       </div>
 

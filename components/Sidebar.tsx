@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   FileText,
   BookOpen,
+  Settings,
   ShieldCheck,
   Menu,
   X,
@@ -24,7 +25,8 @@ export type NavSection =
   | 'calibration'
   | 'mismatch'
   | 'reports'
-  | 'methodology';
+  | 'methodology'
+  | 'settings';
 
 const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -35,6 +37,7 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
   { id: 'mismatch', label: 'Mismatch Review', icon: AlertTriangle },
   { id: 'reports', label: 'Investigation Reports', icon: FileText },
   { id: 'methodology', label: 'Methodology', icon: BookOpen },
+  { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 interface SidebarProps {
@@ -111,11 +114,6 @@ export function Sidebar({
             );
           })}
         </nav>
-
-        <div className="p-4 border-t border-slate-800 text-[11px] text-slate-500 space-y-1">
-          <div className="font-medium text-slate-400">IEEE Research Implementation</div>
-          <div>Stateless Vercel-ready TS engine</div>
-        </div>
       </aside>
     </>
   );

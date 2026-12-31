@@ -10,9 +10,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts';
-import { Info } from 'lucide-react';
 import { AssociationResult, AssociationRule } from '@/types/forensifuse';
-import { PAPER_REFERENCE_OTRF_TABLE_I } from '@/data/sampleInvestigation';
 
 interface AssociationModuleProps {
   results: Record<AssociationRule, AssociationResult> | null;
@@ -140,42 +138,6 @@ export function AssociationModule({
           </ResponsiveContainer>
         </div>
       )}
-
-      {/* Paper Reference Table I */}
-      <div className="bg-slate-900/60 border border-slate-800 rounded-lg p-4 space-y-3">
-        <div className="flex items-start gap-2.5 text-xs text-slate-300">
-          <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
-          <div>
-            <span className="font-semibold text-slate-100">
-              Paper Reference Results — OTRF Sysmon Benchmark (Table I):
-            </span>{' '}
-            Reported across 8 public OTRF laboratory captures (6,775 imported Sysmon events). Shown
-            for reference only; not computed from your uploaded dataset.
-          </div>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="text-slate-400 border-b border-slate-800">
-              <tr>
-                <th className="px-3 py-2">Rule</th>
-                <th className="px-3 py-2">Components</th>
-                <th className="px-3 py-2">Mixed-GUID</th>
-                <th className="px-3 py-2">Records in Mixed</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60 font-mono text-slate-300">
-              {PAPER_REFERENCE_OTRF_TABLE_I.map((row) => (
-                <tr key={row.rule}>
-                  <td className="px-3 py-2 font-sans">{row.rule}</td>
-                  <td className="px-3 py-2">{row.components.toLocaleString()}</td>
-                  <td className="px-3 py-2">{row.mixed}</td>
-                  <td className="px-3 py-2">{row.recordsInMixed.toLocaleString()}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 }

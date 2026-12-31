@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Sidebar, NavSection } from '@/components/Sidebar';
 import { OverviewDashboard } from '@/components/OverviewDashboard';
 import { IngestionModule } from '@/components/IngestionModule';
@@ -10,7 +10,9 @@ import { CalibrationModule } from '@/components/CalibrationModule';
 import { MismatchModule } from '@/components/MismatchModule';
 import { ReportsModule } from '@/components/ReportsModule';
 import { MethodologyModule } from '@/components/MethodologyModule';
+import { SettingsModule } from '@/components/SettingsModule';
 import {
+  AppSettings,
   AssociationRule,
   EvidenceRecord,
   IngestionSummary,
@@ -23,6 +25,20 @@ import { runAllAssociationRules } from '@/lib/association/associationEngine';
 import { runEvidenceFusion } from '@/lib/fusion/fusionEngine';
 import { runMismatchAudit } from '@/lib/mismatch/mismatchEngine';
 import { runSyntheticEvaluation } from '@/lib/synthetic/syntheticGenerator';
+
+const STORAGE_STATE_KEY = 'forensifuse_state_v1';
+const STORAGE_SETTINGS_KEY = 'forensifuse_settings_v1';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  analysisMode: 'client',
+  persistSession: true,
+  biasB: 0,
+  defaultSeed: 100,
+  defaultCondition: 'iid',
+  defaultScenarios: 300,
+  includeMismatchesInPdf: true,
+  includeTraceInPdf: true,
+};
 
 function buildInitialState(): InvestigationState {
   const activeRule: AssociationRule = 'transitive_path_hash';
@@ -64,9 +80,13 @@ export default function ForensiFuseApp() {
   const [section, setSection] = useState<NavSection>('overview');
   const [mobileOpen, setMobileOpen] = useState(false);
   const [state, setState] = useState<InvestigationState>(() => buildInitialState());
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [delta, setDelta] = useState(0.5);
   const [rhoMax, setRhoMax] = useState(0);
   const [isRunningSynthetic, setIsRunningSynthetic] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [lastEngineUsed, setLastEngineUsed] = useState('client (local TS)');
+  const hasHydratedRef = useRef(false);
 
   const recomputePipeline = useCallback(
     (
@@ -74,14 +94,15 @@ export default function ForensiFuseApp() {
       rule: AssociationRule,
       caseSensitive: boolean,
       d: number,
-      rMax: number
+      rMax: number,
+      biasB: number
     ) => {
       const associationResults = runAllAssociationRules(records, caseSensitive);
       const mismatchFlags = runMismatchAudit(records, caseSensitive);
       const fusionResult = runEvidenceFusion(records, associationResults[rule], {
         delta: d,
         rhoMax: rMax,
-        biasB: 0,
+        biasB,
         mismatchFlags,
       });
       return { associationResults, mismatchFlags, fusionResult };
@@ -89,28 +110,120 @@ export default function ForensiFuseApp() {
     []
   );
 
+  const executePipeline = useCallback(
+    async (
+      records: EvidenceRecord[],
+      rule: AssociationRule,
+      caseSensitive: boolean,
+      d: number,
+      rMax: number,
+      biasB: number,
+      mode: 'client' | 'api'
+    ) => {
+      if (mode === 'api') {
+        setIsAnalyzing(true);
+        try {
+          const res = await fetch('/api/analyze', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              records,
+              activeRule: rule,
+              caseSensitivePaths: caseSensitive,
+              delta: d,
+              rhoMax: rMax,
+              biasB,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            setLastEngineUsed('server API (/api/analyze)');
+            return {
+              associationResults: data.associationResults as InvestigationState['association_results'],
+              mismatchFlags: data.mismatchFlags as InvestigationState['mismatch_flags'],
+              fusionResult: data.fusionResult as InvestigationState['fusion_result'],
+            };
+          }
+        } catch {
+          // Fall back to local engine below
+        } finally {
+          setIsAnalyzing(false);
+        }
+      }
+      setLastEngineUsed('client (local TS)');
+      return recomputePipeline(records, rule, caseSensitive, d, rMax, biasB);
+    },
+    [recomputePipeline]
+  );
+
   useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        const rawSettings = sessionStorage.getItem(STORAGE_SETTINGS_KEY);
+        let loadedSettings: AppSettings = DEFAULT_SETTINGS;
+        if (rawSettings) {
+          loadedSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(rawSettings) };
+          setSettings(loadedSettings);
+        }
+        if (loadedSettings.persistSession) {
+          const rawState = sessionStorage.getItem(STORAGE_STATE_KEY);
+          if (rawState) {
+            const parsed = JSON.parse(rawState) as InvestigationState;
+            if (parsed && Array.isArray(parsed.records)) {
+              setState(parsed);
+              if (parsed.fusion_result) {
+                setDelta(parsed.fusion_result.delta);
+                setRhoMax(parsed.fusion_result.rho_max);
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore storage access or parse errors
+      } finally {
+        hasHydratedRef.current = true;
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
     try {
-      sessionStorage.setItem('forensifuse_state_v1', JSON.stringify(state));
+      sessionStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
+      if (settings.persistSession) {
+        sessionStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(state));
+      } else {
+        sessionStorage.removeItem(STORAGE_STATE_KEY);
+      }
     } catch {
       // Ignore storage quota errors
     }
-  }, [state]);
+  }, [state, settings]);
 
   const handleLoadSample = () => {
     setDelta(0.5);
     setRhoMax(0);
+    setSettings((prev) => ({ ...prev, biasB: 0 }));
+    setLastEngineUsed('client (local TS)');
     setState(buildInitialState());
   };
 
   const handleReset = () => {
+    setDelta(0.5);
+    setRhoMax(0);
     const emptyAssoc = runAllAssociationRules([], false);
     const emptyFusion = runEvidenceFusion([], emptyAssoc.transitive_path_hash, {
       delta: 0.5,
       rhoMax: 0,
-      biasB: 0,
+      biasB: settings.biasB,
       mismatchFlags: [],
     });
+    setLastEngineUsed('client (local TS)');
     setState({
       investigation_id: 'INV-EMPTY',
       title: 'New Investigation',
@@ -132,24 +245,27 @@ export default function ForensiFuseApp() {
     summary: IngestionSummary,
     datasetType: 'uploaded' | 'sysmon_audit'
   ) => {
-    const { associationResults, mismatchFlags, fusionResult } = recomputePipeline(
+    void executePipeline(
       records,
       state.active_rule,
       state.case_sensitive_paths,
       delta,
-      rhoMax
-    );
-    setState((prev) => ({
-      ...prev,
-      investigation_id: `INV-${Date.now().toString().slice(-6)}`,
-      dataset_type: datasetType,
-      status: mismatchFlags.length > 0 ? 'needs_review' : 'analyzed',
-      records,
-      ingestion_summary: summary,
-      association_results: associationResults,
-      mismatch_flags: mismatchFlags,
-      fusion_result: fusionResult,
-    }));
+      rhoMax,
+      settings.biasB,
+      settings.analysisMode
+    ).then(({ associationResults, mismatchFlags, fusionResult }) => {
+      setState((prev) => ({
+        ...prev,
+        investigation_id: `INV-${Date.now().toString().slice(-6)}`,
+        dataset_type: datasetType,
+        status: mismatchFlags.length > 0 ? 'needs_review' : 'analyzed',
+        records,
+        ingestion_summary: summary,
+        association_results: associationResults,
+        mismatch_flags: mismatchFlags,
+        fusion_result: fusionResult,
+      }));
+    });
   };
 
   const handleSelectRule = (rule: AssociationRule) => {
@@ -157,27 +273,30 @@ export default function ForensiFuseApp() {
     const fusionResult = runEvidenceFusion(state.records, state.association_results[rule], {
       delta,
       rhoMax,
-      biasB: 0,
+      biasB: settings.biasB,
       mismatchFlags: state.mismatch_flags,
     });
     setState((prev) => ({ ...prev, active_rule: rule, fusion_result: fusionResult }));
   };
 
   const handleToggleCaseSensitive = (val: boolean) => {
-    const { associationResults, mismatchFlags, fusionResult } = recomputePipeline(
+    void executePipeline(
       state.records,
       state.active_rule,
       val,
       delta,
-      rhoMax
-    );
-    setState((prev) => ({
-      ...prev,
-      case_sensitive_paths: val,
-      association_results: associationResults,
-      mismatch_flags: mismatchFlags,
-      fusion_result: fusionResult,
-    }));
+      rhoMax,
+      settings.biasB,
+      settings.analysisMode
+    ).then(({ associationResults, mismatchFlags, fusionResult }) => {
+      setState((prev) => ({
+        ...prev,
+        case_sensitive_paths: val,
+        association_results: associationResults,
+        mismatch_flags: mismatchFlags,
+        fusion_result: fusionResult,
+      }));
+    });
   };
 
   const handleChangeDelta = (newDelta: number) => {
@@ -189,7 +308,7 @@ export default function ForensiFuseApp() {
       {
         delta: newDelta,
         rhoMax,
-        biasB: 0,
+        biasB: settings.biasB,
         mismatchFlags: state.mismatch_flags,
       }
     );
@@ -205,11 +324,101 @@ export default function ForensiFuseApp() {
       {
         delta,
         rhoMax: newRho,
-        biasB: 0,
+        biasB: settings.biasB,
         mismatchFlags: state.mismatch_flags,
       }
     );
     setState((prev) => ({ ...prev, fusion_result: fusionResult }));
+  };
+
+  const handleUpdateSettings = (patch: Partial<AppSettings>) => {
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    if (patch.biasB !== undefined && state.association_results) {
+      const fusionResult = runEvidenceFusion(
+        state.records,
+        state.association_results[state.active_rule],
+        {
+          delta,
+          rhoMax,
+          biasB: next.biasB,
+          mismatchFlags: state.mismatch_flags,
+        }
+      );
+      setState((s) => ({ ...s, fusion_result: fusionResult }));
+    }
+  };
+
+  const handleUpdateMeta = (patch: { investigation_id?: string; title?: string }) => {
+    setState((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleRerunAnalysis = () => {
+    void executePipeline(
+      state.records,
+      state.active_rule,
+      state.case_sensitive_paths,
+      delta,
+      rhoMax,
+      settings.biasB,
+      settings.analysisMode
+    ).then(({ associationResults, mismatchFlags, fusionResult }) => {
+      setState((prev) => ({
+        ...prev,
+        status: mismatchFlags.length > 0 ? 'needs_review' : 'analyzed',
+        association_results: associationResults,
+        mismatch_flags: mismatchFlags,
+        fusion_result: fusionResult,
+      }));
+    });
+  };
+
+  const handleClearSavedSession = () => {
+    try {
+      sessionStorage.removeItem(STORAGE_STATE_KEY);
+      sessionStorage.removeItem(STORAGE_SETTINGS_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const handleExportFullState = () => {
+    const blob = new Blob([JSON.stringify({ state, settings }, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${state.investigation_id || 'forensifuse'}-full-state.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDeleteRecord = (recordId: string) => {
+    const remaining = state.records.filter((r) => r.record_id !== recordId);
+    void executePipeline(
+      remaining,
+      state.active_rule,
+      state.case_sensitive_paths,
+      delta,
+      rhoMax,
+      settings.biasB,
+      settings.analysisMode
+    ).then(({ associationResults, mismatchFlags, fusionResult }) => {
+      setState((prev) => ({
+        ...prev,
+        records: remaining,
+        status:
+          remaining.length === 0
+            ? 'ready'
+            : mismatchFlags.length > 0
+            ? 'needs_review'
+            : 'analyzed',
+        association_results: associationResults,
+        mismatch_flags: mismatchFlags,
+        fusion_result: fusionResult,
+      }));
+    });
   };
 
   const handleUpdateMismatchStatus = (flagId: string, status: MismatchStatus) => {
@@ -220,7 +429,7 @@ export default function ForensiFuseApp() {
       ? runEvidenceFusion(state.records, state.association_results[state.active_rule], {
           delta,
           rhoMax,
-          biasB: 0,
+          biasB: settings.biasB,
           mismatchFlags: updatedFlags,
         })
       : state.fusion_result;
@@ -280,7 +489,11 @@ export default function ForensiFuseApp() {
               onRunFusion={() => setSection('fusion')}
               onRunMismatch={() => setSection('mismatch')}
               onRunSynthetic={() => {
-                handleRunSynthetic(100, 'iid', 300);
+                handleRunSynthetic(
+                  settings.defaultSeed,
+                  settings.defaultCondition,
+                  settings.defaultScenarios
+                );
                 setSection('calibration');
               }}
               onNavigate={setSection}
@@ -294,6 +507,7 @@ export default function ForensiFuseApp() {
               fusion={state.fusion_result}
               mismatchFlags={state.mismatch_flags}
               onIngest={handleIngest}
+              onDeleteRecord={handleDeleteRecord}
               onNavigate={setSection}
             />
           )}
@@ -315,9 +529,13 @@ export default function ForensiFuseApp() {
           )}
           {section === 'calibration' && (
             <CalibrationModule
+              key={`${settings.defaultSeed}-${settings.defaultCondition}-${settings.defaultScenarios}`}
               evaluation={state.synthetic_evaluation}
               onRunEvaluation={handleRunSynthetic}
               isRunning={isRunningSynthetic}
+              defaultSeed={settings.defaultSeed}
+              defaultCondition={settings.defaultCondition}
+              defaultScenarios={settings.defaultScenarios}
             />
           )}
           {section === 'mismatch' && (
@@ -329,8 +547,35 @@ export default function ForensiFuseApp() {
               onUpdateStatus={handleUpdateMismatchStatus}
             />
           )}
-          {section === 'reports' && <ReportsModule state={state} />}
+          {section === 'reports' && (
+            <ReportsModule
+              state={state}
+              includeMismatchesInPdf={settings.includeMismatchesInPdf}
+              includeTraceInPdf={settings.includeTraceInPdf}
+            />
+          )}
           {section === 'methodology' && <MethodologyModule />}
+          {section === 'settings' && (
+            <SettingsModule
+              state={state}
+              settings={settings}
+              delta={delta}
+              rhoMax={rhoMax}
+              isAnalyzing={isAnalyzing}
+              lastEngineUsed={lastEngineUsed}
+              onUpdateSettings={handleUpdateSettings}
+              onUpdateMeta={handleUpdateMeta}
+              onSelectRule={handleSelectRule}
+              onToggleCaseSensitive={handleToggleCaseSensitive}
+              onChangeDelta={handleChangeDelta}
+              onChangeRhoMax={handleChangeRhoMax}
+              onRerunAnalysis={handleRerunAnalysis}
+              onClearSavedSession={handleClearSavedSession}
+              onResetSample={handleLoadSample}
+              onResetEmpty={handleReset}
+              onExportFullState={handleExportFullState}
+            />
+          )}
         </div>
       </main>
     </div>

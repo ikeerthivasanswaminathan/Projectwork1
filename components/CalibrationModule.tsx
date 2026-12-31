@@ -15,12 +15,14 @@ import {
 } from 'recharts';
 import { Play, Info } from 'lucide-react';
 import { StressCondition, SyntheticEvaluationResult } from '@/types/forensifuse';
-import { PAPER_REFERENCE_IID_TABLE_II } from '@/data/sampleInvestigation';
 
 interface CalibrationModuleProps {
   evaluation: SyntheticEvaluationResult | null;
   onRunEvaluation: (seed: number, condition: StressCondition, nScenarios: number) => void;
   isRunning: boolean;
+  defaultSeed?: number;
+  defaultCondition?: StressCondition;
+  defaultScenarios?: number;
 }
 
 const CONDITIONS: { id: StressCondition; label: string }[] = [
@@ -39,10 +41,13 @@ export function CalibrationModule({
   evaluation,
   onRunEvaluation,
   isRunning,
+  defaultSeed = 100,
+  defaultCondition = 'iid',
+  defaultScenarios = 300,
 }: CalibrationModuleProps) {
-  const [seed, setSeed] = useState(100);
-  const [condition, setCondition] = useState<StressCondition>('iid');
-  const [nScenarios, setNScenarios] = useState(300);
+  const [seed, setSeed] = useState(defaultSeed);
+  const [condition, setCondition] = useState<StressCondition>(defaultCondition);
+  const [nScenarios, setNScenarios] = useState(defaultScenarios);
 
   const geomRow = evaluation?.methods.find((m) => m.method.startsWith('Geometric'));
   const reliabilityData =
@@ -115,6 +120,17 @@ export function CalibrationModule({
           forensic accuracy, attack-detection performance, or probability of guilt.
         </div>
       </div>
+
+      {!evaluation && (
+        <div className="bg-[#111827] border border-slate-800 rounded-lg p-8 text-center space-y-3">
+          <p className="text-sm text-slate-300">No evaluation run yet.</p>
+          <p className="text-xs text-slate-400">
+            Select a stress condition, seed, and scenario count above, then click{' '}
+            <span className="text-cyan-300 font-medium">Run Evaluation</span> to compute live
+            calibration metrics and reliability diagrams.
+          </p>
+        </div>
+      )}
 
       {evaluation && (
         <>
@@ -190,40 +206,6 @@ export function CalibrationModule({
           </div>
         </>
       )}
-
-      {/* Paper Reference Table II */}
-      <div className="bg-slate-900/60 border border-slate-800 rounded-lg p-4 space-y-3">
-        <div className="text-xs text-slate-300">
-          <span className="font-semibold text-slate-100">
-            Paper Reference Results — Generator A IID (Table II):
-          </span>{' '}
-          Mean ± SD across 20 dataset seeds (6,000 scenarios each). Displayed for reference only.
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="text-slate-400 border-b border-slate-800">
-              <tr>
-                <th className="px-3 py-2">Method</th>
-                <th className="px-3 py-2">Brier</th>
-                <th className="px-3 py-2">ECE</th>
-                <th className="px-3 py-2">Log-loss</th>
-                <th className="px-3 py-2">Raw AUC</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60 font-mono text-slate-300">
-              {PAPER_REFERENCE_IID_TABLE_II.map((row) => (
-                <tr key={row.method}>
-                  <td className="px-3 py-2 font-sans">{row.method}</td>
-                  <td className="px-3 py-2">{row.brier}</td>
-                  <td className="px-3 py-2">{row.ece}</td>
-                  <td className="px-3 py-2">{row.logLoss}</td>
-                  <td className="px-3 py-2">{row.auc}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   );
 }

@@ -7,6 +7,11 @@ import {
 import { runEvidenceFusion } from '@/lib/fusion/fusionEngine';
 import { applyCalibrationMap, fitCalibrationMap } from '@/lib/calibration/calibrationEngine';
 import { computeBrierScore } from '@/lib/metrics/calibrationMetrics';
+import {
+  parseEvidenceText,
+  parseSysmonJsonl,
+  parseVolatilityJson,
+} from '@/lib/parsers/evidenceParser';
 import { EvidenceRecord } from '@/types/forensifuse';
 
 function makeRec(overrides: Partial<EvidenceRecord>): EvidenceRecord {
@@ -113,5 +118,70 @@ describe('ForensiFuse Core Mathematical & Association Tests', () => {
 
     const brier = computeBrierScore([0.1, 0.9], [0, 1]);
     expect(brier).toBeCloseTo(0.01, 6);
+  });
+
+  it('parses flat and nested Sysmon JSONL and prioritizes SHA-256 over MD5/SHA-1', () => {
+    const jsonl = [
+      JSON.stringify({
+        EventID: 1,
+        Hostname: 'HOST-A',
+        ProcessGuid: '{G-1}',
+        Image: 'C:\\Windows\\System32\\cmd.exe',
+        Hashes: 'MD5=1111,SHA1=2222,SHA256=aaaa,IMPHASH=3333',
+        UtcTime: '2026-10-12 10:00:00.000',
+        User: 'CORP\\alice',
+      }),
+      JSON.stringify({
+        Event: {
+          System: {
+            EventID: 3,
+            Computer: 'HOST-B',
+            TimeCreated: { '#attributes': { SystemTime: '2026-10-12T10:01:00Z' } },
+          },
+          EventData: {
+            ProcessGuid: '{G-2}',
+            Image: 'C:\\Temp\\beacon.exe',
+            User: 'CORP\\bob',
+          },
+        },
+      }),
+    ].join('\n');
+
+    const res = parseSysmonJsonl(jsonl, 'test.jsonl');
+    expect(res.summary.validRecords).toBe(2);
+    expect(res.records[0].hash_algorithm).toBe('sha256');
+    expect(res.records[0].content_hash).toBe('aaaa');
+    expect(res.records[0].facet).toBe('IOC');
+    expect(res.records[1].host_id).toBe('HOST-B');
+    expect(res.records[1].facet).toBe('NET');
+    expect(res.records[1].object_role).toBe('network_socket');
+  });
+
+  it('parses Volatility 3 pslist, netscan, and malfind JSON outputs', () => {
+    const volJson = JSON.stringify({
+      rows: [
+        { PID: 412, ImageFileName: 'explorer.exe', CreateTime: '2026-10-12T09:00:00Z' },
+        { PID: 900, Owner: 'evil.exe', Proto: 'TCPv4', ForeignAddr: '203.0.113.5', ForeignPort: 443 },
+        { PID: 900, Process: 'evil.exe', Protection: 'PAGE_EXECUTE_READWRITE' },
+      ],
+    });
+    const res = parseVolatilityJson(volJson, 'vol.json');
+    expect(res.summary.validRecords).toBe(3);
+    expect(res.records[0].facet).toBe('IOC');
+    expect(res.records[1].facet).toBe('NET');
+    expect(res.records[2].facet).toBe('MEM');
+    expect(res.records[2].polarity).toBe(1);
+    expect(res.records[2].strength).toBe(1.0);
+  });
+
+  it('parses standard CSV evidence text accurately', () => {
+    const csv = [
+      'record_id,case_id,host_id,source_channel,facet,polarity,strength,image_path',
+      'csv-1,case-1,h-1,disk,IOC,1,1.5,"C:\\Temp\\a.exe"',
+    ].join('\n');
+    const res = parseEvidenceText(csv, 'test.csv', 'csv');
+    expect(res.summary.validRecords).toBe(1);
+    expect(res.records[0].strength).toBe(1.5);
+    expect(res.records[0].image_path).toBe('C:\\Temp\\a.exe');
   });
 });

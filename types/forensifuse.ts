@@ -29,7 +29,7 @@ export interface EvidenceRecord {
 
 export interface IngestionSummary {
   filename: string;
-  format: 'json' | 'jsonl' | 'csv' | 'sysmon_jsonl' | 'manual' | 'sample';
+  format: 'json' | 'jsonl' | 'csv' | 'sysmon_jsonl' | 'volatility_json' | 'manual' | 'sample';
   totalParsed: number;
   validRecords: number;
   invalidRecords: number;
@@ -222,4 +222,15 @@ export interface InvestigationState {
   fusion_result: FusionResult | null;
   mismatch_flags: MismatchFlag[];
   synthetic_evaluation: SyntheticEvaluationResult | null;
+}
+
+export interface AppSettings {
+  analysisMode: 'client' | 'api';
+  persistSession: boolean;
+  biasB: number;
+  defaultSeed: number;
+  defaultCondition: StressCondition;
+  defaultScenarios: number;
+  includeMismatchesInPdf: boolean;
+  includeTraceInPdf: boolean;
 }

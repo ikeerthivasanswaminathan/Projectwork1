@@ -179,29 +179,114 @@ export function parseEvidenceText(
   };
 }
 
+const HASH_PRIORITY = ['sha256', 'sha1', 'md5', 'imphash'];
+
 function extractHashFromSysmon(hashesField: unknown): { hash: string | null; algo: string | null } {
   if (typeof hashesField !== 'string' || !hashesField.trim()) {
     return { hash: null, algo: null };
   }
+  const found: Record<string, string> = {};
   const parts = hashesField.split(',');
   for (const part of parts) {
-    const [k, v] = part.split('=').map((s) => s.trim());
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const k = part.slice(0, eqIdx).trim().toLowerCase();
+    const v = part.slice(eqIdx + 1).trim().toLowerCase();
     if (k && v) {
-      return { algo: k.toLowerCase(), hash: v.toLowerCase() };
+      found[k] = v;
     }
   }
-  return { hash: null, algo: null };
+  for (const preferred of HASH_PRIORITY) {
+    if (found[preferred]) {
+      return { algo: preferred, hash: found[preferred] };
+    }
+  }
+  const firstKey = Object.keys(found)[0];
+  return firstKey ? { algo: firstKey, hash: found[firstKey] } : { hash: null, algo: null };
+}
+
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null;
+}
+
+function unwrapSysmonEvent(raw: Record<string, unknown>): {
+  eventId: unknown;
+  host: string;
+  utcTime: string | null;
+  guid: string | null;
+  image: string | null;
+  hashes: unknown;
+  user: string | null;
+} {
+  // Handle nested Windows Event JSONL ({ Event: { System: ..., EventData: ... } })
+  const nestedEvent = asRecord(raw.Event);
+  const sys = asRecord(nestedEvent?.System ?? raw.System);
+  const data = asRecord(nestedEvent?.EventData ?? raw.EventData);
+
+  const eventId =
+    raw.EventID ?? raw.event_id ?? sys?.EventID ?? (asRecord(sys?.EventID)?.['#text'] ?? undefined);
+
+  const hostRaw = raw.Hostname ?? raw.Computer ?? sys?.Computer ?? 'unknown-host';
+  const host = String(hostRaw).trim() || 'unknown-host';
+
+  const timeCreated = asRecord(sys?.TimeCreated);
+  const timeAttrs = asRecord(timeCreated?.['#attributes']);
+  const timeRaw =
+    raw.UtcTime ??
+    data?.UtcTime ??
+    timeAttrs?.SystemTime ??
+    timeCreated?.SystemTime ??
+    null;
+  const utcTime = timeRaw ? String(timeRaw).trim() : null;
+
+  const guidRaw =
+    raw.ProcessGuid ??
+    raw.SourceProcessGuid ??
+    raw.TargetProcessGuid ??
+    data?.ProcessGuid ??
+    data?.SourceProcessGuid ??
+    data?.TargetProcessGuid ??
+    null;
+  const guid = guidRaw ? String(guidRaw).trim() : null;
+
+  const imageRaw =
+    raw.Image ??
+    raw.SourceImage ??
+    raw.TargetImage ??
+    data?.Image ??
+    data?.SourceImage ??
+    data?.TargetImage ??
+    null;
+  const image = imageRaw ? String(imageRaw).trim() : null;
+
+  const hashes = raw.Hashes ?? raw.Hash ?? data?.Hashes ?? data?.Hash ?? null;
+
+  const userRaw = raw.User ?? data?.User ?? null;
+  const user = userRaw ? String(userRaw).trim() : null;
+
+  return { eventId, host, utcTime, guid, image, hashes, user };
+}
+
+function mapSysmonEventMeta(eventId: unknown): { facet: Facet; object_role: string } {
+  const num = Number(eventId);
+  if (num === 3) return { facet: 'NET', object_role: 'network_socket' };
+  if (num === 11 || num === 15) return { facet: 'DROP', object_role: 'file' };
+  if (num === 8 || num === 10) return { facet: 'MEM', object_role: 'memory_region' };
+  if (num === 12 || num === 13 || num === 14) return { facet: 'IOC', object_role: 'registry' };
+  return { facet: 'IOC', object_role: 'process' };
 }
 
 /**
- * Separate adapter for public flat Sysmon JSONL exports (e.g. OTRF Security Datasets).
- * Sysmon does not classify attacks on its own; this adapter maps telemetry fields
- * into the common evidence schema for association diagnostics only.
+ * Adapter for flat or nested Sysmon JSONL exports (e.g., OTRF Security Datasets,
+ * PowerShell WinEvent exports, or EVTX-to-JSONL conversions).
+ * Sysmon telemetry is neutral by default (polarity 0, strength 0).
  */
 export function parseSysmonJsonl(
   content: string,
   filename: string,
-  caseId = 'otrf-sysmon-audit'
+  caseId = 'sysmon-import'
 ): { records: EvidenceRecord[]; summary: IngestionSummary } {
   const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
   const records: EvidenceRecord[] = [];
@@ -211,16 +296,15 @@ export function parseSysmonJsonl(
   lines.forEach((line, idx) => {
     try {
       const ev = JSON.parse(line) as Record<string, unknown>;
-      const eventId = ev.EventID ?? ev.event_id;
+      const { eventId, host, utcTime, guid, image, hashes, user } = unwrapSysmonEvent(ev);
       if (eventId === undefined) {
         missingFields.EventID = (missingFields.EventID || 0) + 1;
       }
-      const { hash, algo } = extractHashFromSysmon(ev.Hashes ?? ev.Hash);
-      const guid = ev.ProcessGuid ?? ev.SourceProcessGuid ?? ev.TargetProcessGuid ?? null;
-      const image = ev.Image ?? ev.SourceImage ?? ev.TargetImage ?? null;
-      const host = String(ev.Hostname ?? ev.Computer ?? 'unknown-host').trim();
-      const utcTime = ev.UtcTime ? String(ev.UtcTime).trim() : null;
-      const user = ev.User ? String(ev.User).trim() : null;
+      if (!guid) {
+        missingFields.ProcessGuid = (missingFields.ProcessGuid || 0) + 1;
+      }
+      const { hash, algo } = extractHashFromSysmon(hashes);
+      const { facet, object_role } = mapSysmonEventMeta(eventId);
 
       records.push({
         record_id: `sysmon-${idx + 1}`,
@@ -228,13 +312,13 @@ export function parseSysmonJsonl(
         host_id: host,
         source_channel: 'sysmon',
         source_reference: `EventID-${String(eventId ?? 'unknown')}#${idx + 1}`,
-        actor_process_guid: guid ? String(guid).trim() : null,
-        image_path: image ? String(image).trim() : null,
+        actor_process_guid: guid,
+        image_path: image,
         content_hash: hash,
         hash_algorithm: algo,
-        instance_key: guid ? String(guid).trim() : null,
-        object_role: 'process',
-        facet: 'IOC',
+        instance_key: guid,
+        object_role,
+        facet,
         polarity: 0,
         strength: 0,
         timestamp: utcTime,
@@ -255,6 +339,166 @@ export function parseSysmonJsonl(
       totalParsed: lines.length,
       validRecords: records.length,
       invalidRecords: lines.length - records.length,
+      missingFields,
+      errors: errors.slice(0, 50),
+      timestamp: new Date().toISOString(),
+    },
+  };
+}
+
+/**
+ * Adapter for Volatility 3 JSON plugin outputs (pslist, psscan, pstree, netscan, netstat, malfind).
+ * Accepts an array of row objects or an object containing a "rows"/"data" array.
+ */
+export function parseVolatilityJson(
+  content: string,
+  filename: string,
+  caseId = 'volatility-import',
+  hostId = 'memory-image'
+): { records: EvidenceRecord[]; summary: IngestionSummary } {
+  const records: EvidenceRecord[] = [];
+  const errors: string[] = [];
+  const missingFields: Record<string, number> = {};
+  let rows: Record<string, unknown>[] = [];
+
+  try {
+    const parsed = JSON.parse(content);
+    if (Array.isArray(parsed)) {
+      rows = parsed.filter((r): r is Record<string, unknown> => asRecord(r) !== null);
+    } else {
+      const obj = asRecord(parsed);
+      if (obj && Array.isArray(obj.rows)) {
+        rows = obj.rows.filter((r): r is Record<string, unknown> => asRecord(r) !== null);
+      } else if (obj && Array.isArray(obj.data)) {
+        rows = obj.data.filter((r): r is Record<string, unknown> => asRecord(r) !== null);
+      } else if (obj) {
+        const firstArray = Object.values(obj).find((v) => Array.isArray(v));
+        if (Array.isArray(firstArray)) {
+          rows = firstArray.filter((r): r is Record<string, unknown> => asRecord(r) !== null);
+        } else {
+          errors.push('Volatility JSON must be an array of rows or an object with a rows/data array.');
+        }
+      } else {
+        errors.push('Volatility JSON root must be an array or object.');
+      }
+    }
+  } catch (err) {
+    errors.push(`Volatility JSON parse error: ${err instanceof Error ? err.message : 'Unknown error'}`);
+  }
+
+  const pickStr = (row: Record<string, unknown>, keys: string[]): string | null => {
+    for (const k of keys) {
+      const v = row[k];
+      if (v !== undefined && v !== null) {
+        const s = String(v).trim();
+        if (s !== '' && s.toLowerCase() !== 'n/a' && s.toLowerCase() !== 'null') return s;
+      }
+    }
+    return null;
+  };
+
+  rows.forEach((row, idx) => {
+    const isNet =
+      row.LocalAddr !== undefined ||
+      row.ForeignAddr !== undefined ||
+      row.ForeignPort !== undefined ||
+      row.LocalPort !== undefined;
+    const isMalfind =
+      row.Protection !== undefined || row.Hexdump !== undefined || row.Disasm !== undefined;
+
+    const pid = pickStr(row, ['PID', 'pid', 'Pid']);
+    const procName = pickStr(row, ['ImageFileName', 'Process', 'Owner', 'Name', 'name']);
+    const createTime = pickStr(row, ['CreateTime', 'Created', 'Timestamp', 'timestamp']);
+    const owner = pickStr(row, ['Owner', 'User', 'owner']);
+    const instanceKey = pid ? `pid-${pid}${createTime ? `-${createTime}` : ''}` : null;
+    if (!pid) {
+      missingFields.PID = (missingFields.PID || 0) + 1;
+    }
+
+    if (isMalfind) {
+      const prot = pickStr(row, ['Protection']) ?? '';
+      const isRwx = /EXECUTE_READWRITE|RWX/i.test(prot);
+      records.push({
+        record_id: `vol-mal-${idx + 1}`,
+        case_id: caseId,
+        host_id: hostId,
+        source_channel: 'memory',
+        source_reference: `vol_malfind_pid_${pid ?? 'unknown'}#${idx + 1}`,
+        actor_process_guid: instanceKey,
+        image_path: procName,
+        content_hash: null,
+        hash_algorithm: null,
+        instance_key: instanceKey,
+        object_role: 'memory_region',
+        facet: 'MEM',
+        polarity: isRwx ? 1 : 0,
+        strength: isRwx ? 1.0 : 0,
+        timestamp: createTime,
+        timezone: createTime ? 'UTC' : null,
+        owner,
+        event_kind: 'memory_anomaly',
+      });
+      return;
+    }
+
+    if (isNet) {
+      const foreignAddr = pickStr(row, ['ForeignAddr']) ?? '';
+      const foreignPort = pickStr(row, ['ForeignPort']) ?? '';
+      const proto = pickStr(row, ['Proto']) ?? 'net';
+      records.push({
+        record_id: `vol-net-${idx + 1}`,
+        case_id: caseId,
+        host_id: hostId,
+        source_channel: 'memory',
+        source_reference: `vol_netscan_${proto}_${foreignAddr}:${foreignPort}#${idx + 1}`,
+        actor_process_guid: instanceKey,
+        image_path: procName,
+        content_hash: null,
+        hash_algorithm: null,
+        instance_key: instanceKey,
+        object_role: 'network_socket',
+        facet: 'NET',
+        polarity: 0,
+        strength: 0,
+        timestamp: createTime,
+        timezone: createTime ? 'UTC' : null,
+        owner,
+        event_kind: 'network_connect',
+      });
+      return;
+    }
+
+    // Default: pslist / pstree / psscan
+    records.push({
+      record_id: `vol-proc-${idx + 1}`,
+      case_id: caseId,
+      host_id: hostId,
+      source_channel: 'memory',
+      source_reference: `vol_pslist_pid_${pid ?? 'unknown'}#${idx + 1}`,
+      actor_process_guid: instanceKey,
+      image_path: procName,
+      content_hash: null,
+      hash_algorithm: null,
+      instance_key: instanceKey,
+      object_role: 'process',
+      facet: 'IOC',
+      polarity: 0,
+      strength: 0,
+      timestamp: createTime,
+      timezone: createTime ? 'UTC' : null,
+      owner,
+      event_kind: 'process_list',
+    });
+  });
+
+  return {
+    records,
+    summary: {
+      filename,
+      format: 'volatility_json',
+      totalParsed: rows.length,
+      validRecords: records.length,
+      invalidRecords: rows.length - records.length,
       missingFields,
       errors: errors.slice(0, 50),
       timestamp: new Date().toISOString(),
