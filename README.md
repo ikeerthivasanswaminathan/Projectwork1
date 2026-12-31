@@ -129,6 +129,6 @@ No environment variables or secrets are required.
 
 ## Vercel Deployment
 
-1. Import `https://github.com/ikeerthivasanswaminathan/Projectwork1` in [Vercel](https://vercel.com/new).
+1. Import `[https://github.com/ikeerthivasanswaminathan/Projectwork1](https://github.com/ikeerthivasanswaminathan/Projectwork1)` in [Vercel](https://vercel.com/new).
 2. Framework preset: **Next.js** (keep build command `npm run build` and output directory `.next`).
 3. Leave Environment Variables empty and click **Deploy**.
